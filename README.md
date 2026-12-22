@@ -1,96 +1,73 @@
 # kobad
 
-I wrote kobad after the third time ptr map in DNS records broke a release; it is one TypeScript file.
+Archive safety inspector: kobad lists what a zip or tar file would do to your disk before you let it.
 
-kobad - ptr map for DNS records, in TypeScript
+## Risks it reports
 
+An archive is a set of instructions written by someone else. Entries can climb out of the target folder with `../`, use absolute paths, create symlinks that later entries write through, expand 40 KB into 40 GB, or set the executable and setuid bits.
 
-## Links
-
-- [Releases](https://github.com/gomyx/kobad/releases) and [wiki](https://github.com/gomyx/kobad/wiki)
-
-## Motivation
-
-The short version: trailing dots make a name absolute; without one it may be completed with a search domain. Also, a CNAME cannot coexist with other records at the same name.
-
-## Running it
+## Usage
 
 ```sh
-npx kobad sample.dns
+kobad download.tar.gz
 ```
 
-From code:
-
-```ts
-import { run } from "./index";
-
-process.exitCode = run(["--write", "sample.dns"]);
+```
+entries          3,412
+unpacked size    1.8 GB      ratio 61:1
+BLOCK  ../../.ssh/authorized_keys     escapes destination
+BLOCK  cache -> /etc                   symlink out of tree
+WARN   bin/helper                      setuid bit
+WARN   README and readme               collide on case insensitive disks
 ```
 
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
+Nothing is written during inspection.
 
-## What it catches
-
-- SPF allows at most 10 DNS lookups during evaluation.
-- TTLs are cached by resolvers, so lowering one takes effect only after the old TTL.
-- Wildcard records do not match names that exist with other types.
-- TXT records longer than 255 bytes are split into several strings.
-
-## Getting it
+## Unpacking with rules
 
 ```sh
-npm install github:gomyx/kobad
+kobad extract download.tar.gz --into ./out
 ```
 
-Single file, standard library only. Works on Node 20 or newer.
+Extraction refuses every BLOCK entry, strips special mode bits and stops when a limit is passed. The destination must be empty or absent, so existing files are never replaced. If any blocked entry is found, the default is to unpack nothing at all; `--skip-blocked` takes the rest.
 
-## Flags
+## Limits you can set
 
-| Option | Effect |
+| Option | Default |
 |---|---|
-| `--limit N` | inspect at most N records |
-| `--silent` | suppress output; rely on the exit code |
-| `--write` | save a repaired copy as <input>.fixed |
+| `--max-bytes` | 4G |
+| `--max-files` | 100000 |
+| `--max-ratio` | 200 |
+| `--max-depth` | 32 |
 
-## Known gaps
+Nested archives are reported but not opened. Use `--recurse 2` to look inside them, with the same limits applied to the running total.
 
-Speed is secondary to correct, repeatable results.
+## Why check while streaming
 
-## Helping out
+The sizes declared in headers can be false. kobad counts bytes as they are decompressed and aborts the moment the true total crosses the limit, removing the partial output.
 
-Bug reports with a tiny reproducing record get fixed first.
+## Install
 
-## Notes on DNS records
-
-Trailing dots make a name absolute; without one it may be completed with a search domain. A CNAME cannot coexist with other records at the same name. SPF allows at most 10 DNS lookups during evaluation. TTLs are cached by resolvers, so lowering one takes effect only after the old TTL. Wildcard records do not match names that exist with other types. TXT records longer than 255 bytes are split into several strings.
-
-## Sample output
-
-```
-kobad [pass] record #1: trailing dots make a name absolute; without one it may be co
-kobad [repair] record #2: a CNAME cannot coexist with other records at the same name
-kobad [repair] record #3: SPF allows at most 10 DNS lookups during evaluation
-kobad [repair] record #4: TTLs are cached by resolvers, so lowering one takes effect o
-kobad [note] record #5: wildcard records do not match names that exist with other ty
-kobad [repair] record #6: TXT records longer than 255 bytes are split into several str
+```sh
+python3 -m zipapp src -o kobad.pyz -p "/usr/bin/env python3"
 ```
 
-## Tests
+Then move `kobad.pyz` onto your path. Python 3.11 covers zip, tar, gzip, bzip2 and xz. Other formats are declined by name.
 
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
+## Exit status
 
-## Choices made
+0 safe to unpack, 1 warnings, 2 blocked entries or exceeded limits, 3 corrupt archive.
 
-Strict by default, with flags to loosen. Ambiguity is reported, never guessed. Flags only, no config file.
+## What stays your job
 
-## History
+kobad judges structure and says nothing about content. A well behaved archive can contain a malicious installer, and unpacking it safely does not make running it safe. Encrypted zip entries are listed with their names but cannot be measured, so the ratio shown excludes them.
 
-- v0.1.0: initial tagged release.
+## Inside a service
 
-## Scope
+If users upload archives to your application, call the inspector before any other code touches the file and run extraction in a process with its own memory and time limits. Treat a nonzero status as a rejected upload and show the first blocking reason to the sender. Unpack onto a volume with a quota, so that a mistake in the limits fills one small disk and leaves the rest of the machine running.
 
-kobad only handles ptr map for DNS records. Anything outside that, such as converting formats or fixing unrelated problems, is left to other tools so the output stays small and predictable.
+The same reasoning applies to build pipelines that fetch release bundles from third parties.
 
-## Status
+Log the archive name, the verdict and the limit that fired. Patterns in those lines show whether your limits are too tight for honest users or whether someone is probing, and the two call for quite different responses.
 
-The project is young but used daily. Each release is listed on the releases page with notes, and the changelog file mirrors those notes.
+Review those limits again as your users' files grow.
